@@ -49,7 +49,10 @@ namespace UnityNamespaceAnalyzer
                         // determine the expected namespace – skip analysis.
                         if (ns is null)
                             return (null, null);
-                        return (current, ns);
+                        // Return the parent directory so that the .namespace folder name
+                        // becomes a path segment in the expected namespace.
+                        string? nsParent = Path.GetDirectoryName(current);
+                        return (nsParent ?? current, ns);
                     }
                     catch
                     {

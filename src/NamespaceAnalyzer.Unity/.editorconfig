@@ -1,0 +1,10 @@
+[*.cs]
+# ── UnityNamespaceAnalyzer ────────────────────────────────────────
+dotnet_diagnostic.UNS001.severity               = warning
+dotnet_diagnostic.uns001.base_namespace         = MyGame
+
+# ── Disable built-in "namespace doesn't match folder" (VS / Roslyn)
+dotnet_diagnostic.IDE0130.severity              = none
+
+# ── Disable Rider / ReSharper equivalent
+resharper_check_namespace_highlighting          = none

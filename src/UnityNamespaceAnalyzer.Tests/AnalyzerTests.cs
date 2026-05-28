@@ -1,10 +1,13 @@
 using System;
+using System.Collections.Generic;
 using System.Collections.Immutable;
 using System.IO;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CodeActions;
+using Microsoft.CodeAnalysis.CodeFixes;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.Diagnostics;
 using Microsoft.CodeAnalysis.Text;
@@ -46,7 +49,7 @@ namespace UnityNamespaceAnalyzer.Tests
 
             (string? rootDir, string? ns) = NS.FindRoot(dir, baseNamespace: null);
 
-            Assert.Equal(rootDir, dir, StringComparer.OrdinalIgnoreCase);
+            Assert.Equal(_root, rootDir, StringComparer.OrdinalIgnoreCase);
             Assert.Equal("MyGame", ns);
         }
 
@@ -58,7 +61,7 @@ namespace UnityNamespaceAnalyzer.Tests
 
             (string? rootDir, string? ns) = NS.FindRoot(deep, baseNamespace: null);
 
-            Assert.Equal(_root, rootDir, StringComparer.OrdinalIgnoreCase);
+            Assert.Equal(Path.GetDirectoryName(_root), rootDir, StringComparer.OrdinalIgnoreCase);
             Assert.Equal("MyGame", ns);
         }
 
@@ -70,7 +73,7 @@ namespace UnityNamespaceAnalyzer.Tests
 
             (string? rootDir, string? ns) = NS.FindRoot(dir, baseNamespace: "Fallback");
 
-            Assert.Equal(dir, rootDir, StringComparer.OrdinalIgnoreCase);
+            Assert.Equal(_root, rootDir, StringComparer.OrdinalIgnoreCase);
             Assert.Equal("Fallback", ns);
         }
 
@@ -181,11 +184,13 @@ namespace UnityNamespaceAnalyzer.Tests
         [Fact]
         public async Task CorrectNamespace_NoDiagnostics()
         {
-            await File.WriteAllTextAsync(Path.Combine(_root, ".namespace"), "MyGame");
-            string dir = Path.Combine(_root, "Player");
+            string nsRoot = Path.Combine(_root, "NsRoot");
+            Directory.CreateDirectory(nsRoot);
+            await File.WriteAllTextAsync(Path.Combine(nsRoot, ".namespace"), "MyGame");
+            string dir = Path.Combine(nsRoot, "Player");
             Directory.CreateDirectory(dir);
 
-            string code = "namespace MyGame.Player { class Foo {} }";
+            string code = "namespace MyGame.NsRoot.Player { class Foo {} }";
             ImmutableArray<Diagnostic> diags = await RunAnalyzerAsync(code, Path.Combine(dir, "Foo.cs"));
 
             Assert.Empty(diags);
@@ -194,8 +199,10 @@ namespace UnityNamespaceAnalyzer.Tests
         [Fact]
         public async Task WrongNamespace_BlockStyle_OneDiagnostic()
         {
-            await File.WriteAllTextAsync(Path.Combine(_root, ".namespace"), "MyGame");
-            string dir = Path.Combine(_root, "Player");
+            string nsRoot = Path.Combine(_root, "NsRoot");
+            Directory.CreateDirectory(nsRoot);
+            await File.WriteAllTextAsync(Path.Combine(nsRoot, ".namespace"), "MyGame");
+            string dir = Path.Combine(nsRoot, "Player");
             Directory.CreateDirectory(dir);
 
             string code = "namespace Wrong.Namespace { class Foo {} }";
@@ -205,21 +212,23 @@ namespace UnityNamespaceAnalyzer.Tests
             Assert.Equal(UnityNamespaceAnalyzer.DiagnosticId, d.Id);
             Assert.True(d.Properties.TryGetValue(
                 UnityNamespaceAnalyzer.ExpectedNamespaceKey, out string? exp));
-            Assert.Equal("MyGame.Player", exp);
+            Assert.Equal("MyGame.NsRoot.Player", exp);
         }
 
         [Fact]
         public async Task WrongNamespace_FileScopedStyle_OneDiagnostic()
         {
-            await File.WriteAllTextAsync(Path.Combine(_root, ".namespace"), "MyGame");
-            string dir = Path.Combine(_root, "UI");
+            string nsRoot = Path.Combine(_root, "NsRoot");
+            Directory.CreateDirectory(nsRoot);
+            await File.WriteAllTextAsync(Path.Combine(nsRoot, ".namespace"), "MyGame");
+            string dir = Path.Combine(nsRoot, "UI");
             Directory.CreateDirectory(dir);
 
             string code = "namespace Wrong.Namespace;";
             ImmutableArray<Diagnostic> diags = await RunAnalyzerAsync(code, Path.Combine(dir, "HudView.cs"));
 
             Diagnostic d = Assert.Single(diags);
-            Assert.Equal("MyGame.UI", d.Properties[UnityNamespaceAnalyzer.ExpectedNamespaceKey]);
+            Assert.Equal("MyGame.NsRoot.UI", d.Properties[UnityNamespaceAnalyzer.ExpectedNamespaceKey]);
         }
 
         [Fact]
@@ -259,7 +268,55 @@ namespace UnityNamespaceAnalyzer.Tests
                 d.Properties[UnityNamespaceAnalyzer.ExpectedNamespaceKey]);
         }
 
-        // ── Helper ────────────────────────────────────────────────────────────────────
+        [Fact]
+        public async Task EmptyDotNamespaceNoBase_NoDiagnostic()
+        {
+            string dir = Path.Combine(_root, "NoBase");
+            Directory.CreateDirectory(dir);
+            await File.WriteAllTextAsync(Path.Combine(dir, ".namespace"), "");
+
+            string code = "namespace Wrong { }";
+            ImmutableArray<Diagnostic> diags = await RunAnalyzerAsync(
+                code, Path.Combine(dir, "Test.cs"));
+
+            Assert.Empty(diags);
+        }
+
+        // ── Code fix tests ─────────────────────────────────────────────────────────────
+
+        [Fact]
+        public async Task CodeFix_BlockNamespace_ChangesToExpected()
+        {
+            string nsRoot = Path.Combine(_root, "NsRoot");
+            Directory.CreateDirectory(nsRoot);
+            await File.WriteAllTextAsync(Path.Combine(nsRoot, ".namespace"), "MyGame");
+            string dir = Path.Combine(nsRoot, "Player");
+            Directory.CreateDirectory(dir);
+            string filePath = Path.Combine(dir, "Foo.cs");
+            const string source   = "namespace Wrong.Namespace { class Foo { } }";
+            const string expected = "namespace MyGame.NsRoot.Player { class Foo { } }";
+
+            string actual = await ApplyCodeFixAsync(source, filePath);
+            Assert.Equal(expected, actual);
+        }
+
+        [Fact]
+        public async Task CodeFix_FileScopedNamespace_ChangesToExpected()
+        {
+            string nsRoot = Path.Combine(_root, "NsRoot");
+            Directory.CreateDirectory(nsRoot);
+            await File.WriteAllTextAsync(Path.Combine(nsRoot, ".namespace"), "MyGame");
+            string dir = Path.Combine(nsRoot, "UI");
+            Directory.CreateDirectory(dir);
+            string filePath = Path.Combine(dir, "HudView.cs");
+            const string source   = "namespace Wrong.Namespace;";
+            const string expected = "namespace MyGame.NsRoot.UI;";
+
+            string actual = await ApplyCodeFixAsync(source, filePath);
+            Assert.Equal(expected, actual);
+        }
+
+        // ── Helpers ────────────────────────────────────────────────────────────────────
 
         private static async Task<ImmutableArray<Diagnostic>> RunAnalyzerAsync(
             string code,
@@ -276,8 +333,7 @@ namespace UnityNamespaceAnalyzer.Tests
                 options:      new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
 
             UnityNamespaceAnalyzer analyzer = new();
-            AnalyzerOptions analyzerOptions = new(
-                ImmutableArray<AdditionalText>.Empty);
+            AnalyzerOptions analyzerOptions = new(ImmutableArray<AdditionalText>.Empty);
 
             CompilationWithAnalyzers compilationWithAnalyzers = compilation.WithAnalyzers(
                 [analyzer],
@@ -286,5 +342,52 @@ namespace UnityNamespaceAnalyzer.Tests
             return await compilationWithAnalyzers
                 .GetAnalyzerDiagnosticsAsync(CancellationToken.None);
         }
+
+        private static async Task<string> ApplyCodeFixAsync(string source, string filePath)
+        {
+            using AdhocWorkspace workspace = new();
+
+            Project project = workspace.AddProject("Test", LanguageNames.CSharp)
+                .WithCompilationOptions(new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary))
+                .AddMetadataReference(MetadataReference.CreateFromFile(typeof(object).Assembly.Location));
+
+            DocumentId docId = DocumentId.CreateNewId(project.Id);
+            DocumentInfo docInfo = DocumentInfo.Create(
+                docId,
+                Path.GetFileName(filePath),
+                filePath: filePath,
+                loader: TextLoader.From(
+                    TextAndVersion.Create(SourceText.From(source), VersionStamp.Create())));
+            Document document = workspace.AddDocument(docInfo);
+
+            Compilation compilation = (await document.Project.GetCompilationAsync())!;
+
+            UnityNamespaceAnalyzer analyzer = new();
+            ImmutableArray<Diagnostic> diags = await compilation
+                .WithAnalyzers(ImmutableArray.Create<DiagnosticAnalyzer>(analyzer))
+                .GetAnalyzerDiagnosticsAsync(CancellationToken.None);
+
+            Diagnostic diagnostic = Assert.Single(
+                diags.Where(d => d.Id == UnityNamespaceAnalyzer.DiagnosticId));
+
+            UnityNamespaceCodeFixProvider codeFixProvider = new();
+            List<CodeAction> actions = new();
+            CodeFixContext context = new(document, diagnostic,
+                (action, _) => actions.Add(action),
+                CancellationToken.None);
+            await codeFixProvider.RegisterCodeFixesAsync(context);
+
+            CodeAction codeAction = Assert.Single(actions);
+
+            ImmutableArray<CodeActionOperation> operations = await codeAction.GetOperationsAsync(CancellationToken.None);
+            ApplyChangesOperation applyOp = operations.OfType<ApplyChangesOperation>().FirstOrDefault()!;
+
+            Solution newSolution = applyOp.ChangedSolution;
+            Document newDoc = newSolution.GetDocument(document.Id)!;
+
+            SyntaxNode newRoot = (await newDoc.GetSyntaxRootAsync())!;
+            return newRoot.ToFullString();
+        }
     }
+
 }

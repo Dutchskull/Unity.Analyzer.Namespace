@@ -14,6 +14,10 @@
     <PackageTags>roslyn analyzer unity namespace csharp</PackageTags>
     <DevelopmentDependency>true</DevelopmentDependency>
     <NoPackageAnalysis>true</NoPackageAnalysis>
+
+    <!-- Deploy target directory (relative to this .csproj) -->
+    <UnityProjectDir>$(MSBuildThisFileDirectory)..\NamespaceAnalyzer.Unity</UnityProjectDir>
+    <UnityToolsDir>$(UnityProjectDir)\Tools</UnityToolsDir>
   </PropertyGroup>
 
   <ItemGroup>
@@ -24,17 +28,34 @@
   <ItemGroup>
     <InternalsVisibleTo Include="UnityNamespaceAnalyzer.Tests" />
   </ItemGroup>
-  
+
   <ItemGroup>
     <None Include="$(OutputPath)\$(AssemblyName).dll"
           Pack="true"
           PackagePath="analyzers/dotnet/cs"
           Visible="false" />
   </ItemGroup>
-  
+
   <ItemGroup>
     <AdditionalFiles Include="AnalyzerReleases.Shipped.md" />
     <AdditionalFiles Include="AnalyzerReleases.Unshipped.md" />
   </ItemGroup>
+
+  <!--
+    ── Deploy to Unity ────────────────────────────────────────────────────────────────
+    Run:  dotnet build -c Release -p:DeployToUnity=true
+    ────────────────────────────────────────────────────────────────────────────────────
+  -->
+  <Target Name="DeployToUnity" AfterTargets="Build" Condition="'$(DeployToUnity)' == 'true'">
+    <MakeDir Directories="$(UnityToolsDir)" />
+    <Copy SourceFiles="$(TargetPath)"
+          DestinationFolder="$(UnityToolsDir)"
+          SkipUnchangedFiles="true" />
+    <Copy SourceFiles="$(TargetDir)$(AssemblyName).pdb"
+          DestinationFolder="$(UnityToolsDir)"
+          SkipUnchangedFiles="true"
+          Condition="Exists('$(TargetDir)$(AssemblyName).pdb')" />
+    <Message Text="UnityNamespaceAnalyzer deployed to $(UnityToolsDir)" Importance="high" />
+  </Target>
 
 </Project>

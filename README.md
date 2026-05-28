@@ -1,7 +1,27 @@
 # UnityNamespaceAnalyzer
 
-A Roslyn analyzer and code-fix provider that enforces namespace conventions based on
-folder structure, anchored by `.namespace` or `*.asmdef` files.
+A Roslyn analyzer and code-fix provider that enforces namespace conventions
+based on folder structure, anchored by `.namespace` or `*.asmdef` files.
+
+---
+
+## Quick start
+
+```sh
+# 1. Build the analyzer
+dotnet build src/UnityNamespaceAnalyzer -c Release
+
+# 2. Reference the DLL in your project
+#    Add to your .csproj or Directory.Build.props:
+#    <Analyzer Include="path/to/UnityNamespaceAnalyzer.dll" />
+
+# 3. Place a .namespace anchor file in your source folder:
+#    echo "MyGame" > Assets/Scripts/.namespace
+
+# 4. Files under Assets/Scripts/ are now checked.
+#    Assets/Scripts/Player.cs with namespace "MyGame.Scripts.Player" is correct.
+#    Assets/Scripts/Player.cs with namespace "Wrong" triggers UNS001.
+```
 
 ---
 
@@ -20,86 +40,40 @@ an anchor file:
 Once the root directory and root namespace are resolved the expected namespace is:
 
 ```
-<root_namespace>[.<Folder>.<SubFolder>…]
+<root_namespace>[.<AnchorFolder>][.<SubFolder>…]
 ```
 
-where `<Folder>.<SubFolder>…` is the path from the anchor directory to the file's directory.
+where `<AnchorFolder>` is the folder containing the anchor file (always present
+for `.namespace`; omitted for `.asmdef`), and `<SubFolder>…` is the path below
+it.
 
 ### Example
 
 ```
 Assets/
-├── Game.Core.asmdef          ← { "name": "Game.Core" }
-├── Player/
-│   └── PlayerController.cs   ← expected namespace: Game.Core.Player
+├── Game.Core.asmdef          ← root namespace: "Game.Core"
+├── Scripts/
+│   ├── .namespace            ← content: "MyGame"
+│   └── Player/
+│       └── PlayerController.cs  ← expected: MyGame.Scripts.Player
 └── UI/
     └── HUD/
-        └── HudView.cs        ← expected namespace: Game.Core.UI.HUD
+        └── HudView.cs        ← from asmdef: expected Game.Core.UI.HUD
 ```
-
----
-
-## Configuration
-
-### Option A – `.namespace` file
-
-Place a `.namespace` file in any folder.  Its content is the root namespace for
-everything inside that folder (recursively).
-
-```
-MyGame.Features.Combat
-```
-
-Leave it **empty** to inherit the base namespace from `.editorconfig` (see below).
-
-### Option B – `.asmdef` file
-
-Unity assembly definition files are supported automatically.  The `"name"` field is
-used as the root namespace.
-
-### Option C – base namespace in `.editorconfig`
-
-Used when a `.namespace` file exists but is empty:
-
-```ini
-[*.cs]
-dotnet_diagnostic.uns001.base_namespace = MyGame
-```
-
----
-
-## Diagnostic
-
-| ID | Severity | Message |
-|---|---|---|
-| `UNS001` | Warning | `Namespace 'X' does not match expected namespace 'Y'` |
-
-The analyzer handles both classic block namespaces and C# 10 file-scoped namespaces.
-
----
-
-## Code fix
-
-Hovering over the warning in Visual Studio / Rider offers:
-
-> **Change namespace to 'Game.Core.Player'**
-
-"Fix all" is supported for the entire document, project, or solution.
 
 ---
 
 ## Installation
 
-### As an analyzer DLL (direct reference)
+### Option 1 – Direct DLL reference
 
-Build the project in Release:
+Build the analyzer and reference it in any C# project (game, library, editor tool):
 
 ```sh
 dotnet build src/UnityNamespaceAnalyzer -c Release
 ```
 
-Then add an `<Analyzer>` reference in your game project's `.csproj` (or
-`Directory.Build.props`):
+Add to your `.csproj` or a shared `Directory.Build.props`:
 
 ```xml
 <ItemGroup>
@@ -107,14 +81,13 @@ Then add an `<Analyzer>` reference in your game project's `.csproj` (or
 </ItemGroup>
 ```
 
-### As a NuGet package
+### Option 2 – NuGet package
 
 ```sh
 dotnet pack src/UnityNamespaceAnalyzer -c Release
 ```
 
-Then reference the resulting `.nupkg` from a local feed, or publish to NuGet.org and
-reference it normally:
+Reference from a local feed or NuGet.org:
 
 ```xml
 <PackageReference Include="UnityNamespaceAnalyzer" Version="1.0.0">
@@ -123,10 +96,11 @@ reference it normally:
 </PackageReference>
 ```
 
-### Unity
+### Option 3 – Unity project
 
-Unity generates `.csproj` files for each assembly definition.  Create a
-`Directory.Build.props` at the root of your Unity project:
+Unity generates `.csproj` files for each assembly definition.  To apply the
+analyzer to every assembly, create a `Directory.Build.props` at the root of
+your Unity project:
 
 ```xml
 <Project>
@@ -136,17 +110,143 @@ Unity generates `.csproj` files for each assembly definition.  Create a
 </Project>
 ```
 
-> **Note:** Changes to `.namespace` or `.asmdef` files will not automatically
-> re-trigger analysis in Rider/VS.  Touch (save) any `.cs` file in the affected
-> folder to force re-analysis, or restart the IDE language server.
+Build and deploy in one step:
+
+```sh
+dotnet build src/UnityNamespaceAnalyzer -c Release -p:DeployToUnity=true
+```
+
+This copies `UnityNamespaceAnalyzer.dll` and `.pdb` into `Tools/` beside your
+`Directory.Build.props`.  Re-run whenever you update the analyzer.
+
+---
+
+## Configuration
+
+Once the analyzer is referenced, choose how to declare the root namespace for
+each folder tree.
+
+### Option A – `.namespace` file (recommended)
+
+Place a `.namespace` file in any folder.  Its content is the root namespace for
+everything inside that folder and its subfolders:
+
+```
+# Assets/Scripts/.namespace
+MyGame
+```
+
+Expected namespaces for files under `Assets/Scripts/`:
+- `Assets/Scripts/Player.cs` → `MyGame.Scripts.Player`
+- `Assets/Scripts/UI/HudView.cs` → `MyGame.Scripts.UI.HudView`
+
+Leave the file **empty** to inherit from `.editorconfig` (Option C below).
+
+### Option B – `.asmdef` file
+
+Unity assembly-definition files are picked up automatically.  The `"name"` JSON
+field is used as the root namespace.  The `.asmdef` folder itself is **not**
+appended as a namespace segment:
+
+```json
+// Assets/Game.Core.asmdef
+{ "name": "Game.Core" }
+```
+
+Expected namespaces:
+- `Assets/Player.cs` → `Game.Core.Player`
+- `Assets/UI/HudView.cs` → `Game.Core.UI.HudView`
+
+### Option C – base namespace in `.editorconfig`
+
+Used when a `.namespace` file exists but is **empty**.  The value comes from
+the `uns001.base_namespace` entry:
+
+```ini
+[*.cs]
+dotnet_diagnostic.uns001.base_namespace = MyGame
+```
+
+A folder with an empty `.namespace` triggers the fallback and still contributes
+its folder name to the expected namespace.
+
+> **Note:** Changes to `.namespace` or `.asmdef` files do not automatically
+> re-trigger analysis.  Save (touch) any `.cs` file in the affected folder,
+> or restart the IDE language server.
+
+---
+
+## Diagnostic
+
+| ID | Severity | Message |
+|---|---|---|
+| `UNS001` | Warning | `Namespace 'X' does not match expected namespace 'Y'` |
+
+Handles both classic `namespace X { }` and C# 10 file-scoped `namespace X;`.
+
+---
+
+## Code fix
+
+Hovering over the warning in Visual Studio / Rider offers:
+
+> **Change namespace to 'Game.Core.Player'**
+
+"Fix all" is supported — fix one file, a project, or the whole solution at once.
 
 ---
 
 ## Running the tests
 
 ```sh
-dotnet test tests/UnityNamespaceAnalyzer.Tests
+dotnet test src/UnityNamespaceAnalyzer.Tests
 ```
+
+---
+
+## Manual testing in Unity
+
+The repository includes a pre-configured Unity project at
+`src/NamespaceAnalyzer.Unity/` with test scripts to verify the analyzer
+inside the Unity IDE.
+
+### Prerequisites
+
+- Unity 6000.4.x (or later)
+- .NET 8.0+ SDK
+
+### Setup
+
+```sh
+# 1. Deploy the analyzer to the Unity project
+dotnet build src/UnityNamespaceAnalyzer -c Release -p:DeployToUnity=true
+
+# 2. Open src/NamespaceAnalyzer.Unity/ in Unity Hub
+#    Unity generates .csproj files automatically on first open.
+
+# 3. Open in Rider or Visual Studio
+#    Directory.Build.props loads the analyzer for every assembly.
+```
+
+### Verify
+
+Open the test files and confirm the expected behavior:
+
+| File | Anchor | Root namespace | Namespace declared | Expected result |
+|---|---|---|---|---|
+| `Tests/CorrectNamespace.cs` | `.namespace` (content: `MyGame`) | `MyGame` | `MyGame.Tests` | No warning |
+| `Tests/WrongNamespace.cs` | `.namespace` (content: `MyGame`) | `MyGame` | `Something.Else` | **UNS001** |
+| `Tests/SubDir/CorrectNamespace.cs` | `.namespace` (parent) | `MyGame` | `MyGame.Tests.SubDir` | No warning |
+| `Tests/SubDir/WrongNamespace.cs` | `.namespace` (parent) | `MyGame` | `Wrong` | **UNS001** |
+| `Tests_Asmdef/CorrectNamespace.cs` | `MyGame.Animations.asmdef` | `MyGame.Animations` | `MyGame.Animations` | No warning |
+| `Tests_Asmdef/WrongNamespace.cs` | `MyGame.Animations.asmdef` | `MyGame.Animations` | `Bad` | **UNS001** |
+| `Tests_Asmdef/SubDir/CorrectNamespace.cs` | `.asmdef` (parent) | `MyGame.Animations` | `MyGame.Animations.SubDir` | No warning |
+| `Tests_EditorConfig/CorrectNamespace.cs` | `.namespace` (empty) + `.editorconfig` | `MyGame` | `MyGame.Tests_EditorConfig` | No warning |
+| `Tests_EditorConfig/WrongNamespace.cs` | `.namespace` (empty) + `.editorconfig` | `MyGame` | `Wrong` | **UNS001** |
+| `Tests_EditorConfig/SubDir/CorrectNamespace.cs` | `.namespace` (parent, empty) | `MyGame` | `MyGame.Tests_EditorConfig.SubDir` | No warning |
+
+After modifying a `.namespace` or `.asmdef` file, save any `.cs` file in the
+affected folder (or restart the IDE language server) to trigger re-analysis.
 
 ---
 
@@ -157,13 +257,32 @@ UnityNamespaceAnalyzer/
 ├── UnityNamespaceAnalyzer.sln
 ├── README.md
 ├── src/
-│   └── UnityNamespaceAnalyzer/
-│       ├── UnityNamespaceAnalyzer.csproj
-│       ├── NamespaceHelper.cs           ← file-system logic (FindRoot, ComputeExpectedNamespace)
-│       ├── UnityNamespaceAnalyzer.cs    ← DiagnosticAnalyzer (UNS001)
-│       └── UnityNamespaceCodeFixProvider.cs
-└── tests/
-    └── UnityNamespaceAnalyzer.Tests/
-        ├── UnityNamespaceAnalyzer.Tests.csproj
-        └── AnalyzerTests.cs
+│   ├── UnityNamespaceAnalyzer/                    ← Roslyn analyzer DLL
+│   │   ├── UnityNamespaceAnalyzer.csproj
+│   │   ├── NamespaceHelper.cs                     file-system logic
+│   │   ├── UnityNamespaceAnalyzer.cs              DiagnosticAnalyzer (UNS001)
+│   │   └── UnityNamespaceCodeFixProvider.cs
+│   ├── UnityNamespaceAnalyzer.Tests/              ← dotnet tests
+│   │   ├── UnityNamespaceAnalyzer.Tests.csproj
+│   │   └── AnalyzerTests.cs
+│   └── NamespaceAnalyzer.Unity/                   ← Unity project for manual testing
+│       ├── Directory.Build.props                  references the analyzer DLL
+│       ├── .editorconfig                          base namespace fallback
+│       ├── Tools/                                 deployed analyzer DLL (gitignored)
+│       └── Assets/
+│           ├── Tests/                             .namespace anchor + scripts
+│           │   ├── .namespace
+│           │   ├── CorrectNamespace.cs
+│           │   ├── WrongNamespace.cs
+│           │   └── SubDir/
+│           ├── Tests_Asmdef/                      .asmdef anchor + scripts
+│           │   ├── MyGame.Animations.asmdef
+│           │   ├── CorrectNamespace.cs
+│           │   ├── WrongNamespace.cs
+│           │   └── SubDir/
+│           └── Tests_EditorConfig/                empty .namespace + .editorconfig
+│               ├── .namespace
+│               ├── CorrectNamespace.cs
+│               ├── WrongNamespace.cs
+│               └── SubDir/
 ```
